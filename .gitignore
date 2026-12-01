@@ -1,0 +1,21 @@
+# kredensial — JANGAN pernah masuk repo
+.env
+api-key.json
+*.key
+*.pem
+
+# state & log lokal
+state/
+*.log
+
+# python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# editor / OS
+.vscode/
+.idea/
+.DS_Store
