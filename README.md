@@ -163,15 +163,20 @@ python scripts/check.py                 # default pair ETH-USDT
 python scripts/check.py --pair SOL-USDT
 ```
 
-Output 5 baris, tiap baris `OK` / `GAGAL` + hint tindakan:
+Output 6 baris, tiap baris `OK` / `GAGAL` + hint tindakan:
 
 ```
-[1/5] format key .................. OK   (key_id ak_6246…, 64 hex)
-[2/5] signature & auth ............ OK   (35 aset terbaca)
-[3/5] balances .................... OK   (USDT=120.00)
-[4/5] status claim ................ OK   (AVAILABLE · 1.2 SOL, 150 USDC · reset 2026-12-02T00:00:00Z)
-[5/5] pasar ....................... OK   (ETH-USDT bid 1697.79 / ask 1698.31 · spread 0.031% · depth5 $2,041/$180,198)
+[1/6] format key .................. OK   (key_id ak_6246…, 64 hex)
+[2/6] signature & auth ............ OK   (35 aset terbaca)
+[3/6] balances .................... OK   (USDT=120.00)
+[4/6] status claim ................ OK   (AVAILABLE · 1.2 SOL, 150 USDC · reset 2026-12-02T00:00:00Z)
+[5/6] tier & fee .................. OK   (VIP3 · maker 0.05% · taker 0.105%)
+[6/6] pasar ....................... OK   (ETH-USDT bid 1697.79 / ask 1698.31 · spread 0.031% · depth5 $2,041/$180,198)
 ```
+
+Baris **tier & fee** diambil dari `GET /v1/spot/fee-rates` — jadi kamu bisa lihat
+tier dan rate persis untuk pair itu tanpa buka dashboard. Angka ini yang dipakai
+untuk menghitung untung/rugi per round trip (lihat bab 8).
 
 Aturan baca:
 
@@ -256,6 +261,22 @@ mengalahkan trip besar yang macet di buku tipis. Silakan naikkan sendiri **setel
 kamu ukur: catat `volume / menit` di `state/volume.log`, lalu bandingkan setelah
 `TRIP_CAP_USD` dinaikkan. Jangan naikkan cap tanpa angka pembanding.
 
+### Order type lain (dan kenapa bot ini tidak memakainya)
+
+Polyester juga punya **Iceberg**, **TWAP**, **Ladder**, dan **Peg** (SDK: parameter
+`display_qty` dan `peg` di `orders.create`). Untuk mengejar volume, dua di antaranya
+justru merugikan:
+
+| Tipe | Cara kerja | Untuk volume? |
+|---|---|---|
+| Iceberg | Cuma sebagian size tampil di buku; tiap bagian habis, bagian berikutnya muncul **di belakang antrean** | ❌ lebih lambat fill-nya. Gunanya menyembunyikan size, bukan mempercepat |
+| Peg | Harga dikaitkan ke best bid/ask saat order dipasang | ⚠️ netral — bot ini sudah ambil harga buku terbaru tiap trip |
+| TWAP / Ladder | Memecah order jadi beberapa bagian berjadwal | ⚠️ bisa berguna kalau notional-mu jauh di atas `TRIP_CAP_USD` |
+
+Kalau kamu memang mau menyembunyikan ukuran (misal buku pair sangat tipis), iceberg
+tetap valid — tapi **jangan** harapkan fill lebih cepat. Aturan yang tidak berubah:
+refill masuk antrean belakang, jadi order bisa lebih lama menggantung.
+
 ### Yang perlu kamu ukur sendiri
 
 - **Fill time** per leg (dari log). Kalau > 60 detik, order terlalu besar untuk buku itu
@@ -289,8 +310,16 @@ yang penting kamu tahu angkanya.
 | VIP3 | $1M | 0,050% |
 | VIP5 | $10M | 0,030% |
 
-**Tier dihitung 30 hari rolling.** Jadi naik tier butuh laju harian, bukan sekali
-gencatan. Cek tier kamu di dashboard web — tier tidak muncul di API.
+**Tier dihitung 30 hari rolling** (atau rata-rata equity 30 hari — yang lebih tinggi
+yang dipakai). Jadi naik tier butuh laju harian, bukan sekali gencatan. Rate persis
+untuk akunmu bisa dibaca dari API tanpa dashboard:
+
+```bash
+python scripts/check.py          # baris [5/6] tier & fee
+```
+
+Tier dan volume tidak dijumlahkan: kamu masuk tier kalau memenuhi **salah satu**
+ambang (volume 30D **atau** rata-rata equity 30D).
 
 Cara menghitung kebutuhan modal sebelum mulai:
 
@@ -358,6 +387,7 @@ Aturan buat agent:
 | `ImportError: cannot import name 'Self'` | Python 3.10 | pakai Python >= 3.11 |
 | `pip install polyester` aneh | paket salah nama | yang benar **`polyester-sdk`** (sudah ada di `requirements.txt`) |
 | Saldo tidak berubah padahal order `accepted` | ledger lag beberapa detik–menit | tunggu, cek ulang; script verifikasi lewat history + saldo |
+| Order iceberg terasa lambat | refill iceberg selalu masuk **belakang** antrean | wajar. Kalau prioritas kecepatan, pakai limit biasa (bot ini sudah begitu) |
 
 ---
 

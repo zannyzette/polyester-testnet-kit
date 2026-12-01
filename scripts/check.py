@@ -23,7 +23,7 @@ OK, BAD, INFO = "OK", "GAGAL", "INFO"
 
 def line(step, name, status, hint=""):
     dots = "." * max(2, 28 - len(name))
-    print(f"[{step}/5] {name} {dots} {status}" + (f"   ({hint})" if hint else ""))
+    print(f"[{step}/6] {name} {dots} {status}" + (f"   ({hint})" if hint else ""))
     return status != BAD
 
 
@@ -110,21 +110,37 @@ def main():
             problems += 1
             line(4, "status claim", BAD, hint)
 
-        # 5) kondisi pasar pair yang dipilih
+        # 5) tier VIP + fee rate persis untuk pair ini (REST read-only)
+        try:
+            fr = polyrest.request("GET", "/v1/spot/fee-rates")[1].get("feeRates") or []
+            row = next((r for r in fr if r.get("symbol") == args.pair), None)
+            if row:
+                line(5, "tier & fee", OK,
+                     f"VIP{row.get('vipTier')} · maker {row.get('makerFeeRatePercent')}% · "
+                     f"taker {row.get('takerFeeRatePercent')}%")
+                mk = float(row.get("makerFeeRatePercent") or 0)
+                print(f"        biaya 1 round trip (2x maker) = {mk * 2:.3f}% dari notional. "
+                      f"Bandingkan dengan spread di baris berikut.")
+            else:
+                line(5, "tier & fee", INFO, f"{args.pair} tidak ada di daftar fee-rates")
+        except Exception as e:  # noqa: BLE001
+            line(5, "tier & fee", INFO, f"tidak terbaca: {str(e)[:60]}")
+
+        # 6) kondisi pasar pair yang dipilih
         if c is not None:
             try:
                 bid, ask = poly.touch(c, args.pair)
                 depth_bid, depth_ask = poly.book_depth_usd(c, args.pair, depth=5)
                 spread = (ask - bid) / ask * 100 if ask else 0
                 status = OK if spread < 1.0 else INFO
-                line(5, "pasar", status,
+                line(6, "pasar", status,
                      f"{args.pair} bid {bid:g} / ask {ask:g} · spread {spread:.3f}% · "
                      f"depth5 ${depth_bid:,.0f}/${depth_ask:,.0f}")
                 if depth_bid < 200 or depth_ask < 200:
                     print("        -> buku tipis: pakai TRIP_CAP_USD kecil (<= $200) supaya order tidak macet")
             except Exception as e:  # noqa: BLE001
                 problems += 1
-                line(5, "pasar", BAD, f"{args.pair} tidak terbaca: {str(e)[:60]}")
+                line(6, "pasar", BAD, f"{args.pair} tidak terbaca: {str(e)[:60]}")
                 print("        -> cek nama pair: python scripts/pairs.py")
     finally:
         if c is not None:
