@@ -103,14 +103,18 @@ def floor_qty(qty, dp):
     return math.floor(qty * 10**dp) / 10**dp
 
 
-def save_state(cfg, volume, trips, cut_losses):
+def save_state(cfg, volume, trips, cut_losses, status="running", started=None):
+    """Snapshot progres sesi. "running" selama sesi jalan; status akhir
+    (max_trips, guard_stop, interrupted, error: ...) ditulis saat sesi selesai."""
     try:
         os.makedirs(STATE_DIR, exist_ok=True)
-        with open(STATE, "w") as f:
+        tmp = STATE + ".tmp"
+        with open(tmp, "w") as f:
             json.dump({"pair": ",".join(cfg.pairs) if cfg.mode == "market" else cfg.pair,
                        "mode": cfg.mode, "volume": round(volume, 2), "trips": trips,
-                       "cut_losses": cut_losses, "status": "running",
+                       "cut_losses": cut_losses, "status": status, "started": started,
                        "updated": time.time()}, f, indent=1)
+        os.replace(tmp, STATE)  # atomik: pembaca tidak pernah lihat file setengah jadi
     except Exception:
         pass
 
@@ -285,6 +289,8 @@ def main():
         guard_level = usdt0 * cfg.guard_pct
         held_s = " ".join(f"{p.split('-')[0]}={bal.get(i, 0):g}" for p, i in base_ids.items())
         log(f"saldo awal USDT={usdt0:,.2f} {held_s} guard_stop_below={guard_level:,.2f}")
+        if not cfg.dry:
+            save_state(cfg, volume, trips, cut_losses, started=started)
 
         if usdt0 < cfg.trip_min + cfg.cash_floor:
             log(f"saldo USDT {usdt0:,.2f} terlalu kecil untuk trip ${cfg.trip_min:.0f} "
@@ -351,7 +357,7 @@ def main():
                     volume += res
                     skips = 0
                     log(f"trip {trips}: selesai (+${res:,.2f}, total volume ${volume:,.2f})")
-                    save_state(cfg, volume, trips, cut_losses)
+                    save_state(cfg, volume, trips, cut_losses, started=started)
                     continue
 
                 budget = min(trip_size(usdt, cfg), (usdt - cfg.cash_floor) / 1.001)
@@ -448,7 +454,7 @@ def main():
                 log(f"trip {trips}: sell fill {sfilled:g} @ {savg or sell_px:g} "
                     f"(total volume ${volume:,.2f})")
                 skips = 0
-                save_state(cfg, volume, trips, cut_losses)
+                save_state(cfg, volume, trips, cut_losses, started=started)
     except KeyboardInterrupt:
         status = "interrupted"
     except SystemExit:
@@ -463,6 +469,8 @@ def main():
             pass
 
     mins = (time.time() - started) / 60
+    if not cfg.dry:  # dry-run jangan menimpa hasil sesi asli terakhir
+        save_state(cfg, volume, trips, cut_losses, status=status, started=started)
     log(f"SELESAI status={status} volume=${volume:,.2f} trips={trips} "
         f"cut_loss={cut_losses} durasi={mins:.1f} menit")
     print(json.dumps({"status": status, "volume": round(volume, 2), "trips": trips,
