@@ -235,11 +235,16 @@ def place_limit(c, pair, side, qty, price, dp=6, account="main", post_only=True)
 
 
 def place_market_sell(c, pair, qty, dp=6, account="main"):
-    """Market IOC sell — dipakai HANYA untuk melepas posisi yang nyangkut."""
+    """Market IOC sell — dipakai untuk melepas posisi yang nyangkut."""
+    return place_market(c, pair, "sell", qty, dp=dp, account=account)
+
+
+def place_market(c, pair, side, qty, dp=6, account="main"):
+    """Market IOC order (taker). Mengembalikan client_order_id."""
     cid = new_cid()
     c.orders.create(
         symbol=pair,
-        side="sell",
+        side=side,
         order_type="market",
         tif="ioc",
         qty=fmt_qty(qty, dp),
