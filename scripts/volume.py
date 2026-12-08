@@ -115,6 +115,13 @@ def save_state(cfg, volume, trips, cut_losses):
         pass
 
 
+def pick_pair(pool, last):
+    """Pair acak dari pool, tapi tidak sama dengan trip sebelumnya (kalau pool
+    berisi > 1 pair). 2 pair = selang-seling; 4 pair = acak dari 3 sisanya."""
+    choices = [p for p in pool if p != last] or pool
+    return random.choice(choices)
+
+
 def market_order(c, cfg, pair, side, qty):
     """Market IOC dengan fallback step size: kalau qty ditolak karena desimalnya
     terlalu halus untuk pair itu, coba lebih kasar. Desimal yang lolos diingat
@@ -257,6 +264,7 @@ def main():
     cut_losses = 0
     status = "stopped"
     started = time.time()
+    last_pair = None
 
     try:
         names = poly.asset_map(c)
@@ -304,7 +312,8 @@ def main():
                     log(f"stop: USDT {usdt:,.2f} (guard {guard_level:,.2f}, floor {cfg.cash_floor:.0f})")
                     break
 
-                pair = random.choice(pool) if cfg.mode == "market" else cfg.pair
+                pair = pick_pair(pool, last_pair) if cfg.mode == "market" else cfg.pair
+                last_pair = pair
                 bid, ask = poly.touch(c, pair)
                 if cfg.mode == "market":
                     # market buy makan ask; sisakan ruang untuk slippage + fee taker

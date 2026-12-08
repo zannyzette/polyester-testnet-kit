@@ -193,6 +193,18 @@ def main():
         os.environ.pop("ORDER_MODE", None)
         os.environ.pop("PAIRS", None)
 
+    print("9) pemilihan pair acak")
+    pool = ["BTC-USDT", "ETH-USDT", "SOL-USDT", "BNB-USDT"]
+    last, repeats, seen = None, 0, set()
+    for _ in range(200):
+        p = vol.pick_pair(pool, last)
+        repeats += p == last
+        seen.add(p)
+        last = p
+    eq("tidak pernah pair sama berturut-turut", repeats, 0)
+    eq("semua pair kebagian", seen, set(pool))
+    eq("pool 1 pair tetap jalan", vol.pick_pair(["ETH-USDT"], "ETH-USDT"), "ETH-USDT")
+
     print("8) fallback step size market order (nol jaringan)")
     sent = []
     real_place = poly.place_market
