@@ -190,7 +190,8 @@ def find_hist(c, cid, pair, account="main", tries=1):
         hist = c.orders.list_history(account=account, symbol=pair, limit=100)
         for o in hist.orders:
             if o.client_order_id == cid:
-                cum = int(o.cum_qty.scaled) / 10**8 if o.cum_qty else 0.0
+                # skala qty beda per pair (BTC 8, ETH 6, ...) — jangan di-hardcode
+                cum = int(o.cum_qty.scaled) / 10**int(o.cum_qty.scale) if o.cum_qty else 0.0
                 avg = int(o.avg_px.ticks) / 10**9 if o.avg_px else 0.0
                 return {"order_id": o.order_id, "status": o.status, "cum": cum, "avg": avg}
         if i + 1 < tries:
