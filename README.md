@@ -228,8 +228,20 @@ dibiarkan = modal nganggur, trip jadi kecil. Dust di bawah $5 dibiarkan (bukan g
 ```bash
 python scripts/pairs.py                  # pilih pair: spread kecil + buku tebal
 python scripts/volume.py --dry           # simulasi 1 trip, nol order
-PAIR=SOL-USDT python scripts/volume.py   # jalan beneran
+PAIR=SOL-USDT python scripts/volume.py   # jalan beneran (mode maker)
+
+# mode market, pair acak tiap trip — tulis dalam SATU baris
+ORDER_MODE=market python scripts/volume.py --pairs BTC-USDT,ETH-USDT,SOL-USDT,BNB-USDT
 ```
+
+Ada dua mode, dipilih lewat `ORDER_MODE`:
+
+| | `maker` (default) | `market` |
+|---|---|---|
+| Order | limit post-only di best bid / best ask | market IOC beli, lalu market IOC jual |
+| Fee | 2 × fee maker (murah) | 2 × fee **taker** + spread penuh |
+| Kecepatan | tergantung antrean buku, bisa > 1 menit per leg | ~15 detik per trip |
+| Pair | satu (`PAIR`) | acak per trip dari `PAIRS` |
 
 ### Cara kerjanya
 
@@ -241,10 +253,63 @@ Kalau leg jual tidak fill dalam `FILL_TIMEOUT`, script **melepas posisi pakai
 market IOC** (cut-loss kecil) supaya tidak ada posisi nyangkut. Ini disengaja:
 posisi nyangkut lebih mahal daripada satu cut-loss.
 
+### Mode market (`ORDER_MODE=market`)
+
+```bash
+ORDER_MODE=market python scripts/volume.py --dry --pairs BTC-USDT,SOL-USDT   # cek rencana
+ORDER_MODE=market python scripts/volume.py --pairs BTC-USDT,SOL-USDT
+```
+
+Atau taruh di `.env` supaya tidak perlu flag:
+
+```
+ORDER_MODE=market
+PAIRS=BTC-USDT,ETH-USDT,SOL-USDT,BNB-USDT
+```
+
+Satu trip = pilih pair → market buy → tunggu saldo aset naik → market sell
+**seluruh** saldo aset itu → tunggu saldo turun. Contoh log:
+
+```
+trip 4: SOL-USDT
+market buy fill 8.67263 (~$520.62)
+market sell fill 8.67263 (~$520.18)
+trip 4: selesai (+$1,040.80, total volume $4,166.55)
+```
+
+Aturan yang dipakai:
+
+- **Pair acak, tapi tidak pernah sama dengan trip sebelumnya.** 2 pair =
+  selang-seling (BTC → SOL → BTC …); 4 pair = acak dari 3 sisanya. Beli dan jual
+  dalam satu trip selalu aset yang sama.
+- **Fill diverifikasi lewat saldo, bukan history order.** Endpoint history sering
+  telat/timeout di testnet; saldo lebih andal. Angka volume di log jadi
+  **perkiraan** (`~$`, qty × harga buku saat itu) — volume resmi tetap dari server.
+- **Sisa posisi dilepas dulu.** Sebelum tiap trip, aset base dari **semua** pair di
+  `PAIRS` yang nilainya ≥ $5 dijual market. Jangan simpan BTC/ETH/SOL/BNB yang mau
+  kamu pegang di akun yang sama. Dust < $5 dibiarkan (di bawah min notional).
+- **Step size per pair.** Kalau qty ditolak `step size`, desimal otomatis dicoba
+  lebih kasar (6 → 4 → 3 → 2 → 1 → 0) dan yang lolos diingat per pair.
+- **API sibuk tidak mematikan sesi.** Timeout / `catching up` / 5xx pada
+  pembacaan diulang otomatis (5x, jeda makin panjang). Trip yang tetap gagal
+  dilewati (`API sibuk ... — lanjut setelah jeda`); sesi baru berhenti setelah 5
+  kegagalan beruntun.
+- **Order yang timeout saat dikirim TIDAK dikirim ulang** — bisa jadi sudah masuk.
+  Script cek saldo; kalau ternyata fill, langsung dijual di trip yang sama.
+- Kalau jual tidak mengurangi saldo, log menulis alasan dari server, mis.
+  `SOL-USDT: market sell 8.7 TIDAK mengurangi saldo — cancelled (...)`.
+
+Ekonominya: tiap round trip bayar **2 × fee taker + spread penuh** (plus slippage
+kalau buku tipis). Rumus bab 8 jadi `−(spread% + 2 × fee_taker%)` — burn rate bisa
+beberapa kali lipat mode maker. `GUARD_PCT` tetap aktif; mulai dengan sesi pendek
+(`MAX_TRIPS=5`) dan ukur burn rate dulu.
+
 ### Settingan (semua lewat env, ada di `.env.example`)
 
 | Env | Default | Arti |
 |---|---|---|
+| `ORDER_MODE` | `maker` | `maker` = limit post-only (fee murah, fill lambat). `market` = market IOC beli+jual (fill instan, fee taker) |
+| `PAIRS` | (kosong) | Mode market: pair acak per trip, mis. `BTC-USDT,ETH-USDT,SOL-USDT,BNB-USDT`. Kosong = pakai `PAIR` |
 | `PAIR` | `ETH-USDT` | **Pilih sendiri.** Tidak dikunci — lihat `scripts/pairs.py` |
 | `TRIP_PCT` | `0.125` | Order = 12,5% dari saldo USDT |
 | `TRIP_CAP_USD` | `500` | Batas atas notional per order |
@@ -285,6 +350,28 @@ refill masuk antrean belakang, jadi order bisa lebih lama menggantung.
 
 Tiga angka itu yang menentukan pair dan ukuran mana yang layak untuk modalmu —
 beda pair, beda jawabannya.
+
+### File state
+
+| File | Isi |
+|---|---|
+| `state/volume.log` | Log teks semua sesi, satu baris per kejadian (order, fill, error). Sumber untuk ukur fill time & volume per jam |
+| `state/volume-state.json` | **Snapshot sesi terakhir saja** (ditimpa tiap trip, bukan catatan per order). Dibaca cron/agent untuk tahu bot masih jalan atau tidak |
+
+Field `status` di `volume-state.json`:
+
+| Status | Arti |
+|---|---|
+| `running` | sesi sedang jalan (ditulis saat mulai dan tiap trip selesai) |
+| `max_trips` / `max_minutes` / `target` | selesai normal, batas tercapai |
+| `guard_stop` | USDT turun di bawah `GUARD_PCT` × saldo awal |
+| `no_cash` / `too_small` | USDT tidak cukup untuk satu trip |
+| `buy_failed` / `buy_rejected` / `buy_unfilled` | leg beli gagal beruntun |
+| `interrupted` | dihentikan manual (Ctrl+C) |
+| `error: ...` | error yang bukan gangguan sementara (mis. key/permission) |
+
+`volume` di file ini = volume **sesi itu saja**, bukan total harian / 30 hari.
+`--dry` tidak menulis file ini.
 
 ---
 
@@ -367,6 +454,8 @@ Aturan buat agent:
 - **Jangan** jalankan `consolidate.py` saat `volume.py` masih hidup di pair yang sama
   (pakai `--skip <ASET>` atau hentikan bot dulu)
 - **Jangan** naikkan `TRIP_CAP_USD` tanpa mengukur fill time
+- Cek `state/volume-state.json`: `status` selain `running` = sesi sudah selesai;
+  `error: ...` = baca `state/volume.log` sebelum menjalankan ulang
 - Exit code `1` = butuh tindakan manusia (policy, verifikasi sosial, key) — jangan diulang
 
 ---
@@ -387,6 +476,10 @@ Aturan buat agent:
 | `ImportError: cannot import name 'Self'` | Python 3.10 | pakai Python >= 3.11 |
 | `pip install polyester` aneh | paket salah nama | yang benar **`polyester-sdk`** (sudah ada di `requirements.txt`) |
 | Saldo tidak berubah padahal order `accepted` | ledger lag beberapa detik–menit | tunggu, cek ulang; script verifikasi lewat history + saldo |
+| `Request timed out` / `Orders are catching up ... retry the request` | API testnet sedang sibuk | diulang otomatis; kalau sesi tetap berhenti, tunggu beberapa menit lalu jalankan ulang |
+| Mode market: pair tidak pernah berganti | `--pairs` terpotong ke baris baru, jadi script pakai `PAIR` | tulis command dalam satu baris, atau isi `PAIRS` di `.env`. Cek baris `start pair=...` di log |
+| `market sell ... TIDAK mengurangi saldo — <alasan>` | order jual ditolak / dibatalkan server | baca alasannya; sisa posisi dicoba lagi di awal trip berikutnya |
+| `volume-state.json` masih `running` padahal bot mati | proses dibunuh paksa (kill -9, mesin mati) | normal untuk kasus itu; jalankan ulang, file diperbarui saat sesi baru mulai |
 | Order iceberg terasa lambat | refill iceberg selalu masuk **belakang** antrean | wajar. Kalau prioritas kecepatan, pakai limit biasa (bot ini sudah begitu) |
 
 ---

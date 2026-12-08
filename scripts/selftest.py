@@ -78,6 +78,7 @@ def main():
 
     class Args:
         pair = None
+        pairs = None
         dry = True
 
     for k in ("TRIP_PCT", "TRIP_CAP_USD", "TRIP_MIN_USD", "PAIR"):
@@ -141,8 +142,9 @@ def main():
 
     class FakeCatalog:
         spot_config = {
-            "assets": [{"ledgerId": 1, "asset": "USDT"}, {"ledgerId": 6, "asset": "ETH"}],
-            "pairs": [{"symbol": "ETH-USDT"}],
+            "assets": [{"ledgerId": 1, "asset": "USDT"}, {"ledgerId": 6, "asset": "ETH"},
+                       {"ledgerId": 2, "asset": "BTC"}],
+            "pairs": [{"symbol": "ETH-USDT"}, {"symbol": "BTC-USDT"}],
         }
 
     class FakeClient:
@@ -167,9 +169,65 @@ def main():
         check("dry-run tidak mengirim order", "Tidak ada order dikirim" in out, out[-200:])
         check("dry-run exit 0", rc == 0)
         check("dry-run menghitung notional", "125.00" in out, out[-300:])
+
+        os.environ["ORDER_MODE"] = "market"
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = vol.main()
+        out = buf.getvalue()
+        check("dry-run market tidak mengirim order", "Tidak ada order dikirim" in out, out[-200:])
+        check("dry-run market pakai market buy", "market buy" in out and "mode=market" in out,
+              out[-300:])
+
+        os.environ["PAIRS"] = "ETH-USDT,BTC-USDT"
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = vol.main()
+        out = buf.getvalue()
+        check("dry-run PAIRS terbaca sebagai pool", "pair=ETH-USDT,BTC-USDT" in out, out[-300:])
+        check("dry-run PAIRS pilih salah satu pair",
+              "trip 1 ETH-USDT" in out or "trip 1 BTC-USDT" in out, out[-300:])
     finally:
         poly.client = real_client
         os.environ.pop("PAIR", None)
+        os.environ.pop("ORDER_MODE", None)
+        os.environ.pop("PAIRS", None)
+
+    print("9) pemilihan pair acak")
+    pool = ["BTC-USDT", "ETH-USDT", "SOL-USDT", "BNB-USDT"]
+    last, repeats, seen = None, 0, set()
+    for _ in range(200):
+        p = vol.pick_pair(pool, last)
+        repeats += p == last
+        seen.add(p)
+        last = p
+    eq("tidak pernah pair sama berturut-turut", repeats, 0)
+    eq("semua pair kebagian", seen, set(pool))
+    eq("pool 1 pair tetap jalan", vol.pick_pair(["ETH-USDT"], "ETH-USDT"), "ETH-USDT")
+
+    print("8) fallback step size market order (nol jaringan)")
+    sent = []
+    real_place = poly.place_market
+
+    def fake_place(c, pair, side, qty, dp=6, account="main"):
+        sent.append((pair, dp))
+        if pair == "SOL-USDT" and dp > 2:
+            raise RuntimeError("quantity does not align with the pair step size")
+        return f"cid-{dp}"
+
+    poly.place_market = fake_place
+    try:
+        sys.argv = ["volume.py"]
+        os.environ["ORDER_MODE"] = "market"
+        cfg = vol.Cfg(type("Args", (), {"pair": "SOL-USDT", "pairs": None, "dry": False})())
+        cid, q = vol.market_order(None, cfg, "SOL-USDT", "buy", 1.23456789)
+        eq("turun ke desimal yang lolos", (cid, q), ("cid-2", 1.23))
+        sent.clear()
+        vol.market_order(None, cfg, "SOL-USDT", "sell", 1.23)
+        eq("desimal diingat per pair", sent, [("SOL-USDT", 2)])
+    finally:
+        poly.place_market = real_place
+        os.environ.pop("ORDER_MODE", None)
 
     print("-" * 62)
     if fails:

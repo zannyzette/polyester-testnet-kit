@@ -128,7 +128,7 @@ def asset_map(c):
 
 def balances(c, account="main"):
     """asset_id -> jumlah trading (float). Dipakai sebagai ground truth."""
-    bal = c.balances.list(account=account)
+    bal = call_retry(c.balances.list, account=account)
     return {b.asset_id: int(b.trading) / 10**18 for b in bal.balances}
 
 
@@ -141,7 +141,7 @@ def balances_named(c, account="main"):
 
 def touch(c, pair, depth=1):
     """(best_bid, best_ask) sebagai float harga quote."""
-    book = c.orderbook.get(symbol=pair, depth=depth)
+    book = call_retry(c.orderbook.get, symbol=pair, depth=depth)
     bid = int(book.bids[0].price.ticks) / 10**9
     ask = int(book.asks[0].price.ticks) / 10**9
     return bid, ask
@@ -177,7 +177,7 @@ def new_cid():
 
 
 def find_open(c, cid, account="main"):
-    oo = c.orders.list_open(account=account)
+    oo = call_retry(c.orders.list_open, account=account)
     for o in oo.orders:
         if o.client_order_id == cid:
             return o
@@ -187,12 +187,15 @@ def find_open(c, cid, account="main"):
 def find_hist(c, cid, pair, account="main", tries=1):
     """Cari order di history. History bisa telat beberapa menit -> pakai tries."""
     for i in range(max(1, tries)):
-        hist = c.orders.list_history(account=account, symbol=pair, limit=100)
+        hist = call_retry(c.orders.list_history, account=account, symbol=pair, limit=100)
         for o in hist.orders:
             if o.client_order_id == cid:
-                cum = int(o.cum_qty.scaled) / 10**8 if o.cum_qty else 0.0
+                # skala qty beda per pair (BTC 8, ETH 6, ...) — jangan di-hardcode
+                cum = int(o.cum_qty.scaled) / 10**int(o.cum_qty.scale) if o.cum_qty else 0.0
                 avg = int(o.avg_px.ticks) / 10**9 if o.avg_px else 0.0
-                return {"order_id": o.order_id, "status": o.status, "cum": cum, "avg": avg}
+                why = getattr(o, "reject_reason", None) or getattr(o, "cancel_reason", None)
+                return {"order_id": o.order_id, "status": o.status, "cum": cum, "avg": avg,
+                        "why": why}
         if i + 1 < tries:
             time.sleep(5)
     return None
@@ -234,11 +237,16 @@ def place_limit(c, pair, side, qty, price, dp=6, account="main", post_only=True)
 
 
 def place_market_sell(c, pair, qty, dp=6, account="main"):
-    """Market IOC sell — dipakai HANYA untuk melepas posisi yang nyangkut."""
+    """Market IOC sell — dipakai untuk melepas posisi yang nyangkut."""
+    return place_market(c, pair, "sell", qty, dp=dp, account=account)
+
+
+def place_market(c, pair, side, qty, dp=6, account="main"):
+    """Market IOC order (taker). Mengembalikan client_order_id."""
     cid = new_cid()
     c.orders.create(
         symbol=pair,
-        side="sell",
+        side=side,
         order_type="market",
         tif="ioc",
         qty=fmt_qty(qty, dp),
@@ -293,13 +301,26 @@ def settle(c, asset_id, expected, timeout=180, account="main"):
     return last or balances(c, account)
 
 
+def is_transient(e):
+    """Error sementara venue (timeout, 5xx, rate limit, "catching up")."""
+    try:
+        from polyester import PolyesterTransportError
+        if isinstance(e, PolyesterTransportError):
+            return True
+    except ImportError:  # pragma: no cover
+        pass
+    msg = str(e).lower()
+    return "timed out" in msg or "catching up" in msg or "retry the request" in msg
+
+
 def call_retry(fn, *args, tries=5, delay=4, **kwargs):
-    """Retry panggilan read-only. Error sementara venue sering hilang sendiri."""
-    last = None
-    for _ in range(tries):
+    """Retry panggilan READ-ONLY yang kena error sementara. Error lain (auth,
+    validasi) langsung dilempar. Jangan dipakai untuk create order: timeout di
+    sana berarti hasilnya belum pasti, bukan gagal."""
+    for i in range(tries):
         try:
             return fn(*args, **kwargs)
         except Exception as e:  # noqa: BLE001
-            last = e
-            time.sleep(delay)
-    raise last
+            if not is_transient(e) or i + 1 >= tries:
+                raise
+            time.sleep(delay * (i + 1))
