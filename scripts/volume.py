@@ -22,6 +22,14 @@ Pakai:
     python scripts/volume.py                # jalan sesuai .env
     python scripts/volume.py --dry          # simulasi 1 trip, tanpa order
     PAIR=SOL-USDT python scripts/volume.py
+
+PATCH LOKAL 2026-12-10 (Pan, atas persetujuan Yuzril):
+- --dry sekarang BENAR-BENAR dry: tidak ada order apa pun yang dikirim,
+  termasuk langkah "jual posisi yang dipegang dulu" (bug asli: langkah itu
+  jalan sebelum cek dry dan pernah market-sell 12,4976 SOL nyata).
+- SELL_HELD (default 0): posisi base yang sudah dipegang TIDAK dijual
+  otomatis. Trip hanya membeli lalu menjual sejumlah yang dibelinya.
+  Set SELL_HELD=1 hanya kalau memang mau melikuidasi posisi nyangkut.
 """
 
 import argparse
@@ -68,6 +76,9 @@ class Cfg:
         self.fill_timeout = float(os.environ.get("FILL_TIMEOUT", "75"))
         self.qty_dp = int(os.environ.get("QTY_DP", "6"))
         self.dry = args.dry
+        # PATCH 2026-12-10: default JANGAN jual posisi base yang dipegang.
+        # Trip hanya jual sejumlah yang dibeli di leg buy-nya sendiri.
+        self.sell_held = os.environ.get("SELL_HELD", "0") == "1"
 
     @property
     def base(self):
@@ -141,12 +152,22 @@ def main():
                 usdt = bal.get(quote_id, 0.0)
                 held = bal.get(base_id, 0.0)
                 if held > 1e-6:
-                    # posisi nyangkut: jangan beli di atasnya
-                    log(f"masih pegang {cfg.base}={held:g} — dilepas dulu")
-                    poly.place_market_sell(c, cfg.pair, held, dp=cfg.qty_dp, account=cfg.account)
-                    time.sleep(12)
-                    bal = poly.balances(c, account=cfg.account)
-                    usdt = bal.get(quote_id, 0.0)
+                    # PATCH 2026-12-10: dry run TIDAK BOLEH kirim order apa pun,
+                    # dan posisi yang dipegang tidak dijual otomatis (SELL_HELD=0).
+                    # Trip hanya menjual sejumlah yang dibeli di leg buy-nya.
+                    if cfg.dry:
+                        log(f"[DRY] pegang {cfg.base}={held:g} — TIDAK dijual "
+                            f"(dry run; SELL_HELD={int(cfg.sell_held)})")
+                    elif cfg.sell_held:
+                        # posisi nyangkut: jangan beli di atasnya
+                        log(f"masih pegang {cfg.base}={held:g} — dilepas dulu")
+                        poly.place_market_sell(c, cfg.pair, held, dp=cfg.qty_dp, account=cfg.account)
+                        time.sleep(12)
+                        bal = poly.balances(c, account=cfg.account)
+                        usdt = bal.get(quote_id, 0.0)
+                    else:
+                        log(f"pegang {cfg.base}={held:g} — dibiarkan (SELL_HELD=0); "
+                            f"trip hanya jual sejumlah yang dibeli")
                 if usdt <= cfg.cash_floor or usdt < guard_level:
                     status = "guard_stop" if usdt < guard_level else "no_cash"
                     log(f"stop: USDT {usdt:,.2f} (guard {guard_level:,.2f}, floor {cfg.cash_floor:.0f})")
